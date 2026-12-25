@@ -58,7 +58,7 @@
   <ol id="howto">
     <li>Start a song in Spotify, then press <b>Listen to Spotify</b>.</li>
     <li>Web player: pick its <b>tab</b>. Desktop app: pick your <b>entire screen</b>.</li>
-    <li>Turn on the <b>share audio</b> switch, then share.</li>
+    <li>In that same window, turn on <b>Also share system audio</b> (or <b>tab audio</b>), then press Share.</li>
   </ol>
   <div id="error" role="alert"></div>
 </main>
@@ -839,8 +839,10 @@ async function shareAudio() {
   try { controller?.setFocusBehavior("no-focus-change"); } catch { /* only applies to tabs and windows */ }
   const end = () => stream.getTracks().forEach(t => t.stop());
   if (!stream.getAudioTracks().length) {
-    end();
-    throw new Error("No sound was shared. Try again and turn on the share audio switch. For the Spotify app, pick your entire screen, not its window.");
+    const picked = stream.getVideoTracks()[0]?.getSettings().displaySurface; end();
+    throw new Error(picked === "monitor" ? "Your screen was shared, but not its sound. Press Listen to Spotify again, pick your screen, and turn on \"Also share system audio\" in that same window before you press Share."
+      : picked === "browser" ? "That tab was shared, but not its sound. Press Listen to Spotify again, pick the Spotify tab, and turn on \"Also share tab audio\" before you press Share."
+      : "A window can't share its sound. Press Listen to Spotify again, pick Entire screen, and turn on \"Also share system audio\" before you press Share.");
   }
   await openEars();
   const node = audio.createMediaStreamSource(stream);
