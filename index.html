@@ -37,6 +37,10 @@
   .goods { display: grid; gap: 8px; margin: 0 0 16px; max-height: 50vh; overflow-y: auto; } .goods > div { display: flex; align-items: center; gap: 14px; } .goods canvas { width: 60px; height: 60px; flex: none; } .goods span { flex: 1; font-size: 15px; } .goods span b { display: block; font-size: 17px; } button:disabled { opacity: 0.5; cursor: default; }
   dialog canvas { position: static; } #keepsake { text-align: center; } #keepsake .main { flex-basis: auto; font-size: 18px; padding: 8px 16px; } #keepsake canvas { width: 220px; height: 200px; } #keepsake .choices { justify-content: center; }
   body.resting #tools:not(:focus-within) { opacity: 0; } body.resting canvas { cursor: none; }
+  #namer { position: fixed; left: 16px; top: 78px; width: min(330px, calc(100% - 32px)); } #namer label { display: block; margin-bottom: 4px; color: var(--paper); font-weight: 700; font-size: 18px; -webkit-text-stroke: 5px var(--ink); paint-order: stroke fill; }
+  #namer input { width: 100%; font: inherit; color: var(--ink); background: var(--paper); border: 2.5px solid var(--ink); border-radius: 12px; padding: 9px 12px; } #namer input:focus-visible { outline: 3px solid var(--accent); outline-offset: 2px; }
+  #found { display: grid; gap: 6px; margin-top: 6px; } #found button { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; line-height: 1.25; } #found small { display: block; overflow: hidden; text-overflow: ellipsis; font-size: 13px; } #found p { margin: 0; padding: 8px 12px; font-size: 14px; background: var(--paper); border: 2.5px solid var(--ink); border-radius: 12px; }
+  @media (max-width: 900px) { #namer { top: 150px; } }
   #deeds { position: fixed; left: 50%; bottom: var(--low, 100px); transform: translateX(-50%); width: max-content; max-width: 92vw; display: flex; flex-wrap: wrap; justify-content: center; gap: 6px; }
    body.roaming canvas { cursor: pointer; } #deeds button:first-child { background: var(--accent); color: var(--paper); font-weight: 700; -webkit-text-stroke: 4px var(--ink); paint-order: stroke fill; }
   dialog { background: var(--paper); color: var(--ink); border: 3px solid var(--ink); border-radius: 18px; padding: 24px; width: min(560px, 92vw); } dialog::backdrop { background: #5d3b3680; }
@@ -59,6 +63,7 @@
     <li>Start a song in Spotify, then press <b>Listen to Spotify</b>.</li>
     <li>Web player: pick its <b>tab</b>. Desktop app: pick your <b>entire screen</b>.</li>
     <li>In that same window, turn on <b>Also share system audio</b> (or <b>tab audio</b>), then press Share.</li>
+    <li>Type the song's name when Sonoria asks, and pick it from the list.</li>
   </ol>
   <div id="error" role="alert"></div>
 </main>
@@ -75,9 +80,11 @@
   <button id="wide" aria-pressed="false">Whole city</button>
   <button id="save">Save picture</button>
   <button id="again">Clear city</button>
+  <button id="next" hidden>Next song</button>
   <button id="stop">Stop</button>
   </div>
 </div>
+<form id="namer" hidden autocomplete="off"><label for="songname">What song is this?</label><input id="songname" type="text" maxlength="120" placeholder="Type a song or artist" spellcheck="false"><div id="found" aria-live="polite"></div></form>
 <div id="deeds" hidden></div>
 <dialog id="keepsake"><form method="dialog"><canvas width="660" height="600"></canvas><h2></h2><p></p><div class="choices"><button value="remember" class="main">Remember it</button><button value="keep">Put it in your bag</button></div></form></dialog>
 <dialog id="mapbox"><form method="dialog"><h2>Map of Sonoria</h2><p></p><canvas width="1900" height="1100" aria-label="Map of the city with its shops"></canvas><div class="choices"></div></form></dialog>
@@ -598,9 +605,10 @@ function sampleCity() {
 }
 
 /* ---------- The song that is playing ---------- */
-let helperHere = false, song = null, songCount = 0, source = "", nowInfo = null, silentFor = 0;
+let helperHere = false, online = false, song = null, songCount = 0, source = "", nowInfo = null, silentFor = 0;
 const songKey = s => (s.title + "|" + s.artist).toLowerCase();
 function beginSong(info, now) {
+  if (online) nowInfo = null;
   $("caption").textContent = "";
   saveCity(); resetEars();
   song = { id: ++songCount, title: info?.title || "", artist: info?.artist || "", started: now, heard: 0, sounds: [],
@@ -640,7 +648,7 @@ async function lookUpGenre(s) {
   if (!s.title || !s.artist || source !== "share" || s.picked) return;
   s.looking = true;
   try {
-    const { genre } = await (await fetch("/genre?" + new URLSearchParams({ title: s.title, artist: s.artist }))).json();
+    const { genre } = online ? s : await (await fetch("/genre?" + new URLSearchParams({ title: s.title, artist: s.artist }))).json();
     const id = genre && GENRES.find(([, words]) => words.test(genre))?.[0];
     // Your own choice always beats the catalogue.
     if (id && s === song && closeSource && !s.picked) settle(DISTRICTS.find(d => d.id === id), performance.now() / 1000);
@@ -654,9 +662,10 @@ function songClock(now) {
 }
 // The helper in server.js reports what Windows says is playing.
 async function askHelper() {
-  if (!location.protocol.startsWith("http")) return;
+  if (!location.protocol.startsWith("http")) { online = true; clearInterval(asking); return; }
   try {
-    const { song: s, working } = await (await fetch("/now")).json();
+    const reply = await fetch("/now"); if (reply.status === 404 && !helperHere) { online = true; clearInterval(asking); return; }
+    const { song: s, working } = await reply.json();
     if (working !== undefined) helperHere = true;
     nowInfo = s ? { ...s, artist: s.artist || "", key: songKey({ title: s.title, artist: s.artist || "" }), read: performance.now() / 1000 } : null;
   } catch { nowInfo = null; }
@@ -665,7 +674,52 @@ async function askHelper() {
     else { song.title = nowInfo.title; song.artist = nowInfo.artist; setStory(memory.get("story:" + nowInfo.key) || ""); lookUpGenre(song); lookUpStory(song); }
   }
 }
-setInterval(askHelper, 1000);
+const asking = setInterval(askHelper, 1000);
+
+/* ---------- Naming the song on the web page ---------- */
+// Without the helper the page only hears sound, so whoever is listening says which song it is. Apple's public catalogue fills in the rest.
+let searchTimer = 0, searchNo = 0, matches = [];
+async function findSongs(text) {
+  const mine = ++searchNo, box = $("found"), say = words => { const p = document.createElement("p"); p.textContent = words; box.replaceChildren(p); };
+  matches = []; if (text.length < 2) { box.replaceChildren(); return; }
+  try {
+    const reply = await fetch("https://itunes.apple.com/search?" + new URLSearchParams({ term: text, entity: "song", media: "music", limit: "15" }), { signal: AbortSignal.timeout(8000) });
+    if (!reply.ok) throw new Error("catalogue answered " + reply.status);
+    const seen = new Set(), found = (await reply.json()).results.filter(r => { const key = lettersOnly((r.trackName || "") + (r.artistName || "")); return r.trackName && r.artistName && !seen.has(key) && seen.add(key); });
+    if (mine !== searchNo) return; matches = found.slice(0, 5);
+  } catch { if (mine === searchNo) say("The search isn't answering. Press Enter to use what you typed."); return; }
+  if (!matches.length) { say("Nothing found. Press Enter to use what you typed."); return; }
+  box.replaceChildren(...matches.map(r => { const b = document.createElement("button"), by = document.createElement("small"); b.type = "button"; by.textContent = r.artistName; b.append(r.trackName, by); b.onclick = () => pickSong(r); return b; }));
+}
+const pickSong = r => nameSong({ title: r.trackName, artist: r.artistName, genre: r.primaryGenreName || "", length: (r.trackTimeMillis || 0) / 1000, cover: /^https:\/\/[\w.-]+\.mzstatic\.com\//.test(r.artworkUrl100 || "") ? r.artworkUrl100 : "" });
+function nameSong({ title, artist, genre = "", length = 0, cover = "" }) {
+  if (!song || !closeSource) return;
+  const now = performance.now() / 1000, mine = artist && memory.get("district:" + artist.toLowerCase());
+  Object.assign(song, { title, artist, genre, cover, named: true, looked: false, askedCover: false });
+  nowInfo = { title, artist, key: songKey(song), position: now - song.started, duration: length, playing: true, read: now };
+  if (mine) { song.picked = true; settle(DISTRICTS.find(d => d.id === mine), now); }
+  setStory(memory.get("story:" + nowInfo.key) || ""); lookUpGenre(song); lookUpStory(song); clearNamer();
+}
+function clearNamer() { clearTimeout(searchTimer); searchNo++; matches = []; $("songname").value = ""; $("songname").blur(); $("found").replaceChildren(); }
+$("songname").oninput = e => { clearTimeout(searchTimer); searchNo++; matches = []; const text = e.target.value.trim(); if (text.length < 2) $("found").replaceChildren(); else searchTimer = setTimeout(findSongs, 450, text); };
+$("songname").onkeydown = e => { if (e.key === "Escape") clearNamer(); };
+$("namer").onsubmit = e => {
+  e.preventDefault(); if (matches.length) { pickSong(matches[0]); return; }
+  const text = $("songname").value.trim(); if (!text) return; const [, title, artist] = text.match(/^(.+?)\s+(?:-|by)\s+(.+)$/i) || [, text, ""]; nameSong({ title, artist });
+};
+$("next").onclick = () => { if (!song?.named) return; beginSong(null, performance.now() / 1000); $("next").hidden = true; $("namer").hidden = false; $("songname").focus(); };
+// The words come straight from LRCLIB, the same free library the helper uses.
+async function findWords(title, artist, length) {
+  const short = title.replace(/\s*[([].*?[)\]]/g, "").replace(/\s+-\s+.*$/, "") || title, who = lettersOnly(artist), off = r => length ? Math.abs(r.duration - length) : 0;
+  const reply = await fetch("https://lrclib.net/api/search?" + new URLSearchParams({ track_name: short, artist_name: artist }), { signal: AbortSignal.timeout(15000) });
+  if (!reply.ok) throw new Error("library answered " + reply.status);
+  const found = (await reply.json()).filter(r => { const name = lettersOnly(r.artistName || ""); return name && who && (name.includes(who) || who.includes(name)) && (r.syncedLyrics || r.plainLyrics); })
+    .sort((a, b) => (off(a) > 4) - (off(b) > 4) || !a.syncedLyrics - !b.syncedLyrics || off(a) - off(b))[0];
+  if (!found) return [];
+  if (found.syncedLyrics) return found.syncedLyrics.split("\n").map(l => l.match(/^\[(\d+):(\d+(?:\.\d+)?)\]\s*(.+)/)).filter(Boolean).map(m => ({ at: m[1] * 60 + +m[2], text: m[3] }));
+  const lines = found.plainLyrics.split("\n").filter(l => l.trim()), end = length || found.duration || 180;
+  return lines.map((text, i) => ({ at: end * (0.06 + 0.88 * i / lines.length), text }));
+}
 
 /* ---------- Listening ---------- */
 const BANDS = 8, EDGES = [30, 80, 160, 320, 640, 1300, 2600, 5200, 12000];
@@ -752,7 +806,7 @@ function listen(now, dt) {
     song.heard += dt; song.low += (raw[0] ** 2 + raw[1] ** 2) * dt; song.high += (raw[6] ** 2 + raw[7] ** 2) * dt;
     for (let k = 2; k < 6; k++) song.middle += raw[k] ** 2 * dt;
     // Without the helper, a gap in the sound is the only sign of a new song.
-    if (silentFor > 1.2 && song.heard > 25 && !song.title && source === "share") { silentFor = 0; beginSong(null, now); return; }
+    if (silentFor > 1.2 && song.heard > 25 && (!song.title || song.named) && source === "share") { silentFor = 0; beginSong(null, now); return; }
     silentFor = 0;
   } else silentFor += dt;
   if (!song.district && song.heard > (song.looking ? 11 : 6)) settle(guessDistrict(), now);
@@ -1160,12 +1214,12 @@ async function lookUpStory(s) {
   // If the library can't be reached, a story from the title and the sound plays while this tries again.
   for (let go = 0, failed = true; failed && go < 5 && s === song && !s.storyText; go++) {
     if (go) { s.looked = true; await new Promise(done => setTimeout(done, 6000 * go)); }
-    try { ({ lines, failed } = await (await fetch("/words?" + new URLSearchParams({ title: s.title, artist: s.artist, length: Math.round(length || 0) }))).json()); } catch { failed = true; }
+    try { if (online) { lines = await findWords(s.title, s.artist, length); failed = false; } else ({ lines, failed } = await (await fetch("/words?" + new URLSearchParams({ title: s.title, artist: s.artist, length: Math.round(length || 0) }))).json()); } catch { failed = true; }
   }
   lines = (lines || []).map(l => ({ at: l.at, text: l.text.trim() })).filter(l => l.text); s.looked = true;
   if (s !== song || s.storyText || !lines.length) return;
   tellStory(s, lines, length);
-  if (handmade(s.title, s.artist)) s.writer = "own"; else askClaude(s, length);
+  if (handmade(s.title, s.artist)) s.writer = "own"; else if (!online) askClaude(s, length);
   s.lyrics = lines.map(l => `${Math.floor(l.at / 60)}:${String(Math.floor(l.at % 60)).padStart(2, "0")} ${l.text}`).join("\n");
 }
 // Claude reads the song and directs its own film. Until that arrives the city waits, and if it can't, a built-in story plays.
@@ -2246,7 +2300,7 @@ function readCover(data, spare) {
 async function colourSong(s) {
   if (!s.title || !s.artist || source !== "share" || s.askedCover) return; s.askedCover = true;
   try {
-    const reply = await fetch("/cover?" + new URLSearchParams({ title: s.title, artist: s.artist })); if (reply.status !== 200) return;
+    const reply = online ? s.cover && await fetch(s.cover) : await fetch("/cover?" + new URLSearchParams({ title: s.title, artist: s.artist })); if (!reply || reply.status !== 200) return;
     const picture = await createImageBitmap(await reply.blob()), small = Object.assign(document.createElement("canvas"), { width: 40, height: 40 }), c = small.getContext("2d"); c.drawImage(picture, 0, 0, 40, 40);
     s.colours = readCover(c.getImageData(0, 0, 40, 40).data, HUES[s.district?.id] || HUES.pop);
   } catch { /* the district's own colours are fine */ }
@@ -2784,7 +2838,7 @@ async function start(kind, open) {
 }
 function stop() {
   if (!closeSource) return; roamStop();
-  const close = closeSource; closeSource = null; close(); saveCity(); keeping = false;
+  const close = closeSource; closeSource = null; close(); saveCity(); keeping = false; if (online) nowInfo = null; clearNamer(); $("namer").hidden = $("next").hidden = true;
   song = null; weather = ""; showBeat(CITY, performance.now() / 1000); $("caption").textContent = "";
   levels.fill(0.45); energy = 0.2;       // leave the finished city softly lit
   $("start").hidden = false; $("hud").hidden = true;
@@ -2846,6 +2900,10 @@ function frame(ms) {
   if (roam.on) { const mine = purse.owned.some(id => GOODS[id].ride), on = purse.wear[roam.me].ride, label = on ? "Park the " + GOODS[on].name.toLowerCase() : "Ride"; $("ride").hidden = !mine || !!roam.inside; if ($("ride").textContent !== label) $("ride").textContent = label; lostThings(); const words = `Bag: ${coinWords(purse.coins)}, ${purse.found.length} of ${lost.total} memories`; if ($("bag").textContent !== words) $("bag").textContent = words; }
   direct(now);
   drawScreen(now, dt);
+  if (online && song && closeSource && source === "share") {
+    if (song.named && nowInfo?.duration && songClock(now).at > nowInfo.duration + 4) beginSong(null, now);   // the song must be over by now
+    const ask = !song.title && song.heard > 0; if ($("namer").hidden === ask) $("namer").hidden = !ask; if ($("next").hidden === !!song.named) $("next").hidden = !song.named;
+  }
   if (song && closeSource) {
     if (!song.district) $("district").value = "";
     const box = $("status"), title = !song.heard && !song.title ? "Waiting for music" : song.title || "This song";
