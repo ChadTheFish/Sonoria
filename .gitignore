@@ -1,0 +1,16 @@
+# Installed packages
+node_modules/
+
+# Keys and personal settings
+.env
+.env.*
+.claude/
+
+# Stories written on this computer
+stories.json
+
+# Drafts and backups
+old versions/
+sketch.html
+sketch-people.html
+coda preview.jpg
