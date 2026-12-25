@@ -60,10 +60,9 @@
     <button id="demo">Play the demo</button>
   </div>
   <ol id="howto">
-    <li>Start a song in Spotify, then press <b>Listen to Spotify</b>.</li>
-    <li>Web player: pick its <b>tab</b>. Desktop app: pick your <b>entire screen</b>.</li>
-    <li>In that same window, turn on <b>Also share system audio</b> (or <b>tab audio</b>), then press Share.</li>
-    <li>Type the song's name when Sonoria asks, and pick it from the list.</li>
+    <li>Play a song in <b>Spotify's web player</b>, then press <b>Listen to Spotify</b> here.</li>
+    <li>Pick the <b>Spotify tab</b>, turn on <b>Also share tab audio</b> in that same window, and press Share. Sonoria reads the song's name by itself.</li>
+    <li>Using the desktop app? Pick your <b>entire screen</b>, turn on <b>Also share system audio</b>, and type the name when Sonoria asks.</li>
   </ol>
   <div id="error" role="alert"></div>
 </main>
@@ -806,7 +805,7 @@ function listen(now, dt) {
     song.heard += dt; song.low += (raw[0] ** 2 + raw[1] ** 2) * dt; song.high += (raw[6] ** 2 + raw[7] ** 2) * dt;
     for (let k = 2; k < 6; k++) song.middle += raw[k] ** 2 * dt;
     // Without the helper, a gap in the sound is the only sign of a new song.
-    if (silentFor > 1.2 && song.heard > 25 && (!song.title || song.named) && source === "share") { silentFor = 0; beginSong(null, now); return; }
+    if (silentFor > 1.2 && song.heard > 25 && (!song.title || song.named) && !song.seen && source === "share") { silentFor = 0; beginSong(null, now); return; }
     silentFor = 0;
   } else silentFor += dt;
   if (!song.district && song.heard > (song.looking ? 11 : 6)) settle(guessDistrict(), now);
@@ -883,7 +882,7 @@ async function shareAudio() {
   if (!navigator.mediaDevices?.getDisplayMedia)
     throw new Error("This browser can't share audio. Open this page in Chrome or Edge on a computer.");
   const options = {
-    video: { frameRate: 1 },
+    video: { frameRate: 1, displaySurface: "browser" },
     audio: { echoCancellation: false, noiseSuppression: false, autoGainControl: false, suppressLocalAudioPlayback: false },
     systemAudio: "include", selfBrowserSurface: "exclude",
   };
@@ -902,7 +901,56 @@ async function shareAudio() {
   const node = audio.createMediaStreamSource(stream);
   node.connect(analyser);            // not connected to the speakers: Spotify is already playing
   stream.getTracks().forEach(t => t.addEventListener("ended", stop));
-  return () => { node.disconnect(); end(); };
+  const looking = stream.getVideoTracks()[0]?.getSettings().displaySurface === "browser" ? watchTab(stream) : null;
+  return () => { looking?.(); node.disconnect(); end(); };
+}
+
+/* ---------- Reading the song's name from a shared Spotify tab ---------- */
+// Only a tab is ever read, never a whole screen, and only its bottom left corner, where Spotify shows what is playing.
+// The reading happens on this computer. The two lines it finds are then looked up in the same song search people can type in.
+const READER = { src: "https://cdn.jsdelivr.net/npm/tesseract.js@6.0.1/dist/tesseract.min.js", integrity: "sha384-r1ru3tcf6FhnCFR4B7pIFG+BhFF9LlFtz/P1y4pblWn3AGs9y3lBx5SKLNf4+rED" };
+let watching = false;
+function watchTab(stream) {
+  const video = Object.assign(document.createElement("video"), { muted: true, srcObject: stream }), corner = document.createElement("canvas"), small = Object.assign(document.createElement("canvas"), { width: 60, height: 14 });
+  let open = true, busy = false, worker = null, before = null, tries = 0, triedFor = -1;
+  watching = true; video.play().catch(() => {});
+  const ready = (async () => {
+    if (!window.Tesseract) await new Promise((done, fail) => { const s = Object.assign(document.createElement("script"), { src: READER.src, integrity: READER.integrity, crossOrigin: "anonymous", onload: done, onerror: () => fail(new Error("The reader didn't load")) }); document.head.append(s); });
+    worker = await Tesseract.createWorker("eng"); await worker.setParameters({ tessedit_pageseg_mode: "6" }); if (!open) worker.terminate();
+  })().catch(err => { console.warn("Can't read song names:", err.message); watching = false; });
+  async function look() {
+    if (!open || busy || !worker || !song || !video.videoWidth) return; busy = true;
+    try {
+      const w = video.videoWidth, h = video.videoHeight, dpr = devicePixelRatio || 1, sw = Math.min(360 * dpr, w * 0.4), sh = Math.min(78 * dpr, h);
+      const s = small.getContext("2d", { willReadFrequently: true }); s.drawImage(video, 0, h - sh, sw, sh, 0, 0, 60, 14);
+      const now = s.getImageData(0, 0, 60, 14).data; let change = 0, dark = 0;
+      for (let i = 0; i < now.length; i += 4) { const v = Math.max(now[i], now[i + 1], now[i + 2]); if (before) change += Math.abs(v - before[i / 4]); if (v < 50) dark++; }
+      const changed = !before || change / 840 > 1.5; before = Float32Array.from({ length: 840 }, (_, i) => Math.max(now[i * 4], now[i * 4 + 1], now[i * 4 + 2]));
+      if (changed || triedFor !== song.id) { tries = 0; triedFor = song.id; }
+      // Spotify's bar is nearly black. Anything else is another page, so leave it alone.
+      if (dark < 840 * 0.55 || tries >= 3 || (!changed && tries === 0 && song.seen)) return; tries++;
+      const zoom = clamp(260 / sh, 2, 4); corner.width = sw * zoom; corner.height = sh * zoom; const c = corner.getContext("2d", { willReadFrequently: true }); c.imageSmoothingQuality = "high"; c.drawImage(video, 0, h - sh, sw, sh, 0, 0, corner.width, corner.height);
+      const d = c.getImageData(0, 0, corner.width, corner.height); for (let i = 0; i < d.data.length; i += 4) d.data[i] = d.data[i + 1] = d.data[i + 2] = 255 - Math.max(d.data[i], d.data[i + 1], d.data[i + 2]); c.putImageData(d, 0, 0);
+      const { data } = await worker.recognize(corner, {}, { blocks: true, text: true });
+      const lines = (data.blocks || []).flatMap(b => b.paragraphs).flatMap(p => p.lines).map(l => l.words.filter(q => q.confidence > 45 && /[\p{L}\p{N}]/u.test(q.text)).map(q => q.text).join(" ")).filter(l => /[\p{L}\p{N}]{2}/u.test(l)).slice(-2);
+      if (!open || lines.length < 2) return;
+      const found = await matchSong(lines); if (!found || !open || !song) return; tries = 3;
+      if (songKey(song) === songKey({ title: found.trackName, artist: found.artistName })) { song.seen = true; return; }
+      if (song.title) { beginSong(null, performance.now() / 1000); triedFor = song.id; }
+      pickSong(found); song.seen = true;
+    } catch (err) { console.warn("Reading the song's name failed:", err.message); } finally { busy = false; }
+  }
+  const timer = setInterval(look, 1500);
+  return () => { open = watching = false; clearInterval(timer); video.srcObject = null; ready.then(() => worker?.terminate()); };
+}
+// Accepts a song only when both its title and its artist are really in what was read.
+async function matchSong([title, artist]) {
+  const read = lettersOnly(title + artist), bare = s => s.replace(/\s*[([].*?[)\]]/g, "").replace(/\s+-\s+.*$/, "") || s;
+  for (const term of new Set([title + " " + artist, bare(title) + " " + artist.split(/[,&]/)[0]])) {
+    const reply = await fetch("https://itunes.apple.com/search?" + new URLSearchParams({ term, entity: "song", media: "music", limit: "15" }), { signal: AbortSignal.timeout(8000) }); if (!reply.ok) continue;
+    const other = /remix|karaoke|instrumental|acoustic|sped up|slowed|live|version/i, extra = r => Math.abs(lettersOnly(r.trackName + r.artistName).length - read.length) + (other.test(r.trackName) && !other.test(title) ? 100 : 0), hit = (await reply.json()).results.filter(r => r.trackName && r.artistName && read.includes(lettersOnly(bare(r.trackName)) || "?") && r.artistName.split(/[,&]/).some(a => lettersOnly(a) && read.includes(lettersOnly(a)))).sort((a, b) => extra(a) - extra(b))[0]; if (hit) return hit;
+  }
+  return null;
 }
 
 async function playFile(file) {
@@ -2901,8 +2949,8 @@ function frame(ms) {
   direct(now);
   drawScreen(now, dt);
   if (online && song && closeSource && source === "share") {
-    if (song.named && nowInfo?.duration && songClock(now).at > nowInfo.duration + 4) beginSong(null, now);   // the song must be over by now
-    const ask = !song.title && song.heard > 0; if ($("namer").hidden === ask) $("namer").hidden = !ask; if ($("next").hidden === !!song.named) $("next").hidden = !song.named;
+    if (song.named && !song.seen && nowInfo?.duration && songClock(now).at > nowInfo.duration + 4) beginSong(null, now);   // the song must be over by now
+    const ask = !song.title && song.heard > (watching ? 8 : 0), skip = !!song.named && !song.seen; if ($("namer").hidden === ask) $("namer").hidden = !ask; if ($("next").hidden === skip) $("next").hidden = !skip;
   }
   if (song && closeSource) {
     if (!song.district) $("district").value = "";

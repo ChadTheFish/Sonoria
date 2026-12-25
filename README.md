@@ -13,7 +13,7 @@ Sonoria is an island city that grows from the music you play in Spotify. It list
 
 ## Try it in your browser
 
-Open https://chadthefish.github.io/Sonoria/ in Chrome or Edge on a computer. Press **Play the demo**, or press **Listen to Spotify** and share your sound. A web page can hear the music but can't see what it's called, so type the song's name when it asks.
+Open https://chadthefish.github.io/Sonoria/ in Chrome or Edge on a computer. Press **Play the demo**, or play a song in Spotify's web player, press **Listen to Spotify** and share the Spotify tab with its audio. Sonoria reads the song's name from the tab. With the desktop app, share your entire screen with its audio and type the name when it asks.
 
 The version you run yourself, below, finds the name on its own.
 
@@ -36,7 +36,7 @@ Your browser opens at http://127.0.0.1:8123. Play a song and the city starts bui
 
 Your city is saved only in your own browser. It hears the computer's sound to follow the beat, and never saves it.
 
-It sends the title and artist of the song to Apple's music search (for the genre and album cover) and to LRCLIB (for the words). If you turn on the optional AI stories with your own Anthropic API key, the title, artist, length and words also go to Anthropic.
+It sends the title and artist of the song to Apple's music search (for the genre and album cover) and to LRCLIB (for the words). On the web page, it reads the name from the bottom left corner of the tab you share. That happens in your browser with Tesseract.js, which loads from jsDelivr. When you share a whole screen, Sonoria doesn't read the picture. If you turn on the optional AI stories with your own Anthropic API key, the title, artist, length and words also go to Anthropic.
 
 ## Files
 
